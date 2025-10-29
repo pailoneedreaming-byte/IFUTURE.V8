@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Modern Workspace App</title>
+    <!-- Load Tailwind CSS CDN for modern styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Lucide Icons for vector icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Custom CSS for the black background and moving shapes */
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+            background-color: #000;
+        }
+
+        /* --- BACKGROUND SHAPES (Moving Geometric Shapes) --- */
+        #bg-shapes {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: -1;
+            overflow: hidden;
+            opacity: 0.1;
+            filter: blur(50px);
+        }
+
+        .shape {
+            position: absolute;
+            border-radius: 50%;
+            animation: moveShape 20s infinite alternate ease-in-out;
+        }
+
+        .shape-1 { top: 10%; left: 5%; width: 200px; height: 200px; background-color: #f97316; } /* Orange */
+        .shape-2 { bottom: 20%; right: 15%; width: 300px; height: 300px; background-color: #0ea5e9; } /* Blue */
+        .shape-3 { top: 50%; left: 40%; width: 150px; height: 150px; background-color: #10b981; } /* Emerald */
+        .shape-4 { bottom: 5%; left: 30%; width: 250px; height: 250px; background-color: #d946ef; } /* Purple */
+
+        @keyframes moveShape {
+            0% { transform: translate(0, 0) scale(1); }
+            50% { transform: translate(150px, -75px) scale(1.1) rotate(10deg); }
+            100% { transform: translate(-50px, 100px) scale(0.9); }
+        }
+
+        /* --- LAYOUT AND UTILITY --- */
+        #main-content {
+            height: calc(100vh - 80px); /* Full height minus header */
+            overflow-y: auto;
+        }
+
+        /* News Box Styling */
+        #news-box {
+            transition: all 0.5s ease-in-out;
+            cursor: pointer;
+            z-index: 50;
+        }
+
+        .news-expanded {
+            position: fixed !important;
+            top: 50% !important;
+            left: 50% !important;
+            transform: translate(-50%, -50%);
+            width: min(90%, 800px) !important;
+            height: min(80vh, 700px) !important;
+            padding: 2rem !important;
+            background-color: #1a1a1a !important;
+            border: 2px solid #3b82f6 !important;
+        }
+
+        /* Sidebar Styling */
+        #sidebar {
+            transition: transform 0.3s ease-in-out;
+            transform: translateX(-100%);
+            z-index: 60;
+        }
+
+        .sidebar-visible {
+            transform: translateX(0);
+        }
+    </style>
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, serverTimestamp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables for Firebase and App configuration
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth, currentUserId;
+
+        // Utility: Generate a random ID if no auth token is available
+        const generateRandomId = () => `anon-${Math.random().toString(36).substring(2, 9)}`;
+
+        // Firestore Paths (Private Data)
+        const getUserCollectionPath = (collectionName) => {
+            if (!currentUserId) return;
+            return `artifacts/${appId}/users/${currentUserId}/${collectionName}`;
+        };
+
+        // Initialize Firebase
+        const initFirebase = async () => {
+            if (!firebaseConfig) {
+                console.error("Firebase configuration is missing.");
+                return;
+            }
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                setLogLevel('Debug');
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        currentUserId = user.uid;
+                    } else {
+                        if (initialAuthToken) {
+                            await signInWithCustomToken(auth, initialAuthToken);
+                        } else {
+                            const anonUser = await signInAnonymously(auth);
+                            currentUserId = anonUser.user.uid;
+                        }
+                    }
+                    if (currentUserId) {
+                        document.getElementById('user-welcome').textContent = currentUserId;
+                        initAppListeners(); // Start listening to data once authenticated
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error initializing Firebase:", error);
+                // Fallback for UI if Firebase fails
+                currentUserId = generateRandomId();
+                document.getElementById('user-welcome').textContent = `Anon ID: ${currentUserId.substring(0, 10)}...`;
+                document.getElementById('db-status').textContent = 'DB Offline';
+                document.getElementById('db-status').classList.add('bg-red-500');
+            }
+        };
+
+        // --- GLOBAL APP STATE & UI LOGIC ---
+
+        // State management for navigation
+        const navigateTo = (viewId) => {
+            document.querySelectorAll('.app-view').forEach(view => {
+                view.classList.add('hidden');
+            });
+            document.getElementById(viewId).classList.remove('hidden');
+            document.getElementById('sidebar').classList.remove('sidebar-visible');
+        };
+
+        window.navigateTo = navigateTo; // Make navigation accessible globally
+
+        // Sidebar Toggle
+        window.toggleSidebar = () => {
+            document.getElementById('sidebar').classList.toggle('sidebar-visible');
+        };
+
+        // News Box Toggle (Article content removed)
+        let isNewsExpanded = false;
+        window.toggleNewsBox = (event) => {
+            // Prevent triggering if clicked on the button inside the expanded box
+            if (event && event.target.closest('button')) return;
+
+            const box = document.getElementById('news-box');
+            isNewsExpanded = !isNewsExpanded;
+
+            if (isNewsExpanded) {
+                box.classList.add('news-expanded');
+                box.innerHTML = `
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-2xl font-bold text-white">Latest News Feed</h2>
+                        <button onclick="window.toggleNewsBox();" class="text-gray-400 hover:text-white transition">
+                            <i data-lucide="x" class="w-8 h-8"></i>
+                        </button>
+                    </div>
+                    <div id="news-content-expanded" class="h-full overflow-y-auto text-gray-300 pr-2">
+                        <!-- Content removed as requested by the user -->
+                        <p class="mt-8 text-center text-xl text-gray-500">
+                            The news feed is currently empty.
+                        </p>
+                        <p class="mt-2 text-center text-sm text-gray-600">
+                            New system updates and announcements will appear here.
+                        </p>
+                    </div>
+                `;
+                lucide.createIcons();
+            } else {
+                box.classList.remove('news-expanded');
+                box.innerHTML = `
+                    <div class="flex justify-center items-center h-full">
+                        <span class="text-lg font-semibold text-white">NEWS</span>
+                    </div>
+                `;
+            }
+        };
+
+        // --- FIRESTORE DATA LISTENERS ---
+        const updatePill = (elementId, count) => {
+            const pill = document.getElementById(elementId);
+            if (pill) {
+                if (count > 0) {
+                    pill.textContent = count;
+                    pill.classList.remove('hidden');
+                } else {
+                    pill.classList.add('hidden');
+                }
+            }
+        };
+
+        const initAppListeners = () => {
+            if (!db || !currentUserId) return;
+            const homePath = getUserCollectionPath('home_tasks');
+            const workPath = getUserCollectionPath('requests');
+            const emailPath = getUserCollectionPath('emails');
+            const contactsPath = getUserCollectionPath('contacts');
+            const projectsPath = getUserCollectionPath('projects');
+            const casualPath = getUserCollectionPath('casual_content');
+
+
+            // 1. WORK VIEW PILLS
+            // Emails: Count unread
+            if (emailPath) onSnapshot(collection(db, emailPath), (snapshot) => {
+                updatePill('emails-pill', snapshot.docs.filter(doc => !doc.data().read).length);
+            }, (error) => console.error("Emails snapshot error:", error));
+
+            // Requests: Count pending
+            if (workPath) onSnapshot(collection(db, workPath), (snapshot) => {
+                updatePill('requests-pill', snapshot.docs.filter(doc => doc.data().status === 'Pending').length);
+            }, (error) => console.error("Requests snapshot error:", error));
+
+            // Contacts: Count total contacts
+            if (contactsPath) onSnapshot(collection(db, contactsPath), (snapshot) => {
+                updatePill('contacts-pill', snapshot.size);
+            }, (error) => console.error("Contacts snapshot error:", error));
+
+            // Projects: Count open
+            if (projectsPath) onSnapshot(collection(db, projectsPath), (snapshot) => {
+                // Pill removed per user request, but count remains if needed
+            }, (error) => console.error("Projects snapshot error:", error));
+
+
+            // 2. HOME VIEW PILLS & RENDERING
+            if (homePath) {
+                onSnapshot(collection(db, homePath), (snapshot) => {
+                    const tasks = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+
+                    // PILL LOGIC FOR HOME
+                    const expiringCount = tasks.filter(t => t.type === 'grocery' && t.date && new Date(t.date) < new Date(Date.now() + 86400000 * 3)).length; // < 3 days
+                    const recipesCount = tasks.filter(t => t.type === 'recipe').length;
+                    const cleaningCount = tasks.filter(t => t.type === 'cleaning' && t.status !== 'Done').length;
+                    const importantCount = tasks.filter(t => t.type === 'finance' && t.status !== 'Paid').length;
+
+                    updatePill('recipes-pill', recipesCount);
+                    updatePill('cleaning-pill', cleaningCount);
+                    updatePill('groceries-pill', expiringCount);
+                    updatePill('finance-pill', importantCount);
+
+                    window.analyzeHomeTasks(tasks); // Trigger AI analysis
+                    renderHomeTasks(tasks); // Render for UI
+
+                }, (error) => console.error("Home tasks snapshot error:", error));
+            }
+
+
+            // 3. CASUAL VIEW CONTENT
+            if (casualPath) {
+                onSnapshot(doc(db, casualPath, 'main'), (docSnapshot) => {
+                    const content = docSnapshot.exists() ? docSnapshot.data().text : '';
+                    renderCasualContent(content);
+                }, (error) => console.error("Casual content snapshot error:", error));
+            }
+        };
+
+        // --- AI ASSISTANT CHAT LOGIC ---
+
+        const AI_MODEL = 'gemini-2.5-flash-preview-09-2025';
+        const AI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent?key=`;
+        const AI_SYSTEM_PROMPT = "You are a friendly, helpful, and concise AI Assistant integrated into a user's personal workspace. Respond to queries clearly and briefly. Use markdown sparingly.";
+
+        const chatHistory = [];
+        let isAILoading = false;
+
+        window.sendChatMessage = async () => {
+            if (isAILoading) return;
+
+            const input = document.getElementById('chat-input');
+            const message = input.value.trim();
+            if (!message) return;
+
+            chatHistory.push({ role: 'user', text: message });
+            appendMessageToUI('user', message);
+            input.value = '';
+            isAILoading = true;
+            document.getElementById('ai-send-btn').innerHTML = '<i data-lucide="loader-circle" class="w-6 h-6 animate-spin"></i>';
+            lucide.createIcons();
+
+            try {
+                const payload = {
+                    contents: chatHistory.map(msg => ({ role: msg.role === 'user' ? 'user' : 'model', parts: [{ text: msg.text }] })),
+                    systemInstruction: { parts: [{ text: AI_SYSTEM_PROMPT }] },
+                };
+
+                const maxRetries = 3;
+                let response;
+
+                for (let i = 0; i < maxRetries; i++) {
+                    try {
+                        response = await fetch(AI_API_URL, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        if (response.ok) break;
+
+                    } catch (error) {
+                        if (i === maxRetries - 1) throw error;
+                        await new Promise(resolve => setTimeout(resolve, Math.pow(2, i) * 1000));
+                    }
+                }
+
+                if (!response || !response.ok) {
+                     throw new Error(`API request failed with status: ${response ? response.status : 'No response'}`);
+                }
+
+                const result = await response.json();
+                const aiResponseText = result.candidates?.[0]?.content?.parts?.[0]?.text || "Sorry, I couldn't process that request.";
+
+                chatHistory.push({ role: 'model', text: aiResponseText });
+                appendMessageToUI('model', aiResponseText);
+
+            } catch (error) {
+                console.error("Gemini API call failed:", error);
+                appendMessageToUI('model', "Error: Failed to connect to AI assistant. Please try again.");
+            } finally {
+                isAILoading = false;
+                document.getElementById('ai-send-btn').innerHTML = '<i data-lucide="send" class="w-6 h-6"></i>';
+                lucide.createIcons();
+            }
+        };
+
+        const appendMessageToUI = (role, text) => {
+            const container = document.getElementById('chat-container');
+            const alignment = role === 'user' ? 'justify-end' : 'justify-start';
+            const bgColor = role === 'user' ? 'bg-blue-600' : 'bg-gray-700';
+            const avatar = role === 'user' ? 'U' : 'AI';
+
+            const messageHtml = `
+                <div class="flex ${alignment} mb-4">
+                    <div class="max-w-xs md:max-w-md lg:max-w-lg flex items-start">
+                        ${role === 'model' ? `<div class="w-8 h-8 rounded-full bg-indigo-500 flex items-center justify-center text-xs font-bold mr-2 flex-shrink-0">${avatar}</div>` : ''}
+                        <div class="p-3 rounded-xl shadow-lg ${bgColor} text-white whitespace-pre-wrap">
+                            ${text}
+                        </div>
+                        ${role === 'user' ? `<div class="w-8 h-8 rounded-full bg-teal-500 flex items-center justify-center text-xs font-bold ml-2 flex-shrink-0">${avatar}</div>` : ''}
+                    </div>
+                </div>
+            `;
+            container.insertAdjacentHTML('beforeend', messageHtml);
+            container.scrollTop = container.scrollHeight;
+        };
+
+
+        // --- HOME ASSISTANT LOGIC (AI REMINDER & NOTIFICATION) ---
+
+        let isAITaskLoading = false;
+        const HOME_SYSTEM_PROMPT = "You are a proactive, prioritized Home Manager AI. Analyze the list of tasks. Respond with a single, short paragraph (max 3 sentences) focusing on the most urgent or actionable item first. Priority Order: (1) Items expiring/overdue within 3 days (Grocery/Finance). (2) Cooking tasks (offer recipe/timer tip). (3) Cleaning tasks (offer a simple, effective tip). If nothing is urgent, give a general encouraging tip.";
+
+        window.analyzeHomeTasks = async (tasks) => {
+            const statusBox = document.getElementById('home-ai-tip');
+
+            if (isAITaskLoading) return;
+
+            if (!tasks.length) {
+                statusBox.textContent = "No tasks to analyze. Add a task to get proactive AI tips!";
+                return;
+            }
+
+            const taskListText = tasks.map(t =>
+                `- ${t.name} (Type: ${t.type}, Due/Expiring: ${t.date || 'N/A'})`
+            ).join('\n');
+
+            const userQuery = `Analyze the following home tasks and give a prioritized, proactive suggestion:\n${taskListText}`;
+            isAITaskLoading = true;
+            statusBox.textContent = "Analyzing tasks, please wait...";
+
+            try {
+                const payload = {
+                    contents: [{ parts: [{ text: userQuery }] }],
+                    systemInstruction: { parts: [{ text: HOME_SYSTEM_PROMPT }] },
+                };
+
+                const maxRetries = 3;
+                let response;
+
+                for (let i = 0; i < maxRetries; i++) {
+                    try {
+                        response = await fetch(AI_API_URL, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        if (response.ok) break;
+                    } catch (error) {
+                        if (i === maxRetries - 1) throw error;
+                        await new Promise(resolve => setTimeout(resolve, Math.pow(2, i) * 1000));
+                    }
+                }
+
+                if (!response || !response.ok) {
+                     throw new Error(`API request failed with status: ${response ? response.status : 'No response'}`);
+                }
+
+                const result = await response.json();
+                const aiTip = result.candidates?.[0]?.content?.parts?.[0]?.text || "AI analysis is currently unavailable.";
+                statusBox.textContent = aiTip;
+
+            } catch (error) {
+                console.error("Home AI analysis failed:", error);
+                statusBox.textContent = "Error running Home AI analysis.";
+            } finally {
+                isAITaskLoading = false;
+            }
+        };
+
+        // --- HOME TASK CRUD & RENDERING ---
+        window.saveHomeTask = async () => {
+            if (!db || !currentUserId) { window.showMessage("Database not ready.", 'error'); return; }
+            const name = document.getElementById('task-name').value.trim();
+            const date = document.getElementById('task-date').value;
+            const type = document.getElementById('task-type').value;
+
+            if (!name) { window.showMessage("Task name is required.", 'error'); return; }
+
+            const task = { name, date, type, status: 'Active', createdAt: serverTimestamp() };
+            try {
+                const collectionPath = getUserCollectionPath('home_tasks');
+                await addDoc(collection(db, collectionPath), task);
+                document.getElementById('task-name').value = '';
+                document.getElementById('task-date').value = '';
+                window.showMessage("Home task added!");
+            } catch (e) {
+                console.error("Error adding document: ", e);
+                window.showMessage("Error adding task.", 'error');
+            }
+        };
+
+        const renderHomeTasks = (tasks) => {
+            const list = document.getElementById('home-task-list');
+            list.innerHTML = '';
+            // Sort: Overdue/Expiring first, then by date, then by name
+            tasks.sort((a, b) => {
+                const dateA = a.date ? new Date(a.date).getTime() : Infinity;
+                const dateB = b.date ? new Date(b.date).getTime() : Infinity;
+                return dateA - dateB;
+            });
+
+            tasks.forEach(task => {
+                const threeDaysInMs = 86400000 * 3;
+                const isExpiringSoon = task.date && new Date(task.date) < new Date(Date.now() + threeDaysInMs) && new Date(task.date) > new Date(Date.now() - 86400000);
+                const isOverdue = task.date && new Date(task.date) < new Date(Date.now() - 86400000);
+
+                let bgColor = 'bg-gray-800';
+                let dateColor = 'text-gray-400';
+                if (isOverdue) {
+                    bgColor = 'bg-red-900 border border-red-500';
+                    dateColor = 'text-red-400 font-bold';
+                } else if (isExpiringSoon) {
+                    bgColor = 'bg-yellow-900 border border-yellow-500';
+                    dateColor = 'text-yellow-400 font-bold';
+                }
+
+                const item = document.createElement('li');
+                item.className = `flex justify-between items-center p-3 rounded-lg mb-2 shadow-md ${bgColor}`;
+                item.innerHTML = `
+                    <div class="flex-1">
+                        <span class="font-medium text-white">${task.name}</span>
+                        <div class="text-xs text-gray-400 mt-0.5">
+                            Type: ${task.type} |
+                            ${task.date ? `Due/Expiring: <span class="${dateColor}">${task.date}</span>` : 'No Date Set'}
+                        </div>
+                    </div>
+                    <button onclick="window.deleteHomeTask('${task.id}')" class="text-gray-400 hover:text-red-400 ml-4 transition">
+                        <i data-lucide="trash-2" class="w-5 h-5"></i>
+                    </button>
+                `;
+                list.appendChild(item);
+            });
+            lucide.createIcons();
+        };
+
+        window.deleteHomeTask = async (taskId) => {
+            if (!db || !currentUserId) { window.showMessage("Database not ready.", 'error'); return; }
+            try {
+                const collectionPath = getUserCollectionPath('home_tasks');
+                await deleteDoc(doc(db, collectionPath, taskId));
+                window.showMessage("Task deleted.");
+            } catch (e) {
+                console.error("Error deleting document: ", e);
+                window.showMessage("Error deleting task.", 'error');
+            }
+        };
+
+
+        // --- CASUAL CONTENT (FULLY CUSTOMIZABLE) LOGIC ---
+        window.saveCasualContent = async () => {
+            if (!db || !currentUserId) { console.error("DB not ready."); return; }
+            const content = document.getElementById('casual-textarea').value.trim();
+
+            try {
+                const collectionPath = getUserCollectionPath('casual_content');
+                const docRef = doc(db, collectionPath, 'main');
+                await setDoc(docRef, { text: content, updatedAt: serverTimestamp() });
+                const status = document.getElementById('casual-status');
+                status.textContent = 'Content saved!';
+                status.classList.remove('hidden', 'opacity-0');
+                status.classList.add('opacity-100');
+                setTimeout(() => {
+                    status.classList.remove('opacity-100');
+                    status.classList.add('opacity-0');
+                    setTimeout(() => status.classList.add('hidden'), 300);
+                }, 3000);
+            } catch (e) {
+                console.error("Error saving document: ", e);
+            }
+        };
+
+        const renderCasualContent = (content) => {
+            const textarea = document.getElementById('casual-textarea');
+            textarea.value = content || 'Start typing your fully customizable content here. It will automatically save.';
+        };
+
+        // --- WORKPLACE CORE ACTIONS (Simulated DB calls) ---
+
+        window.handleWorkAction = async (action) => {
+            if (!db || !currentUserId) { window.showMessage("Database not ready.", 'error'); return; }
+            const payload = {
+                action: action,
+                status: 'Pending',
+                createdAt: serverTimestamp(),
+            };
+            const collectionName = (action.includes('Report') || action.includes('Proposal')) ? 'requests' : 'projects';
+
+            try {
+                const collectionPath = getUserCollectionPath(collectionName);
+                await addDoc(collection(db, collectionPath), payload);
+                window.showMessage(`${action} submitted successfully! Check the Requests/Projects box for updates.`);
+            } catch (e) {
+                console.error(`Error submitting ${action}: `, e);
+                window.showMessage(`Error: Could not submit ${action}.`, 'error');
+            }
+        };
+
+        // Custom Message Box instead of alert()
+        window.showMessage = (message, type = 'success') => {
+            const msgBox = document.getElementById('custom-message');
+            msgBox.textContent = message;
+            msgBox.className = `fixed top-4 right-4 p-4 rounded-lg shadow-xl text-white transition-opacity duration-300 ${type === 'success' ? 'bg-green-600' : 'bg-red-600'} z-[100]`;
+            msgBox.classList.remove('opacity-0', 'hidden');
+            msgBox.classList.add('opacity-100');
+            setTimeout(() => {
+                msgBox.classList.remove('opacity-100');
+                msgBox.classList.add('opacity-0');
+                setTimeout(() => msgBox.classList.add('hidden'), 300);
+            }, 5000);
+        };
+
+        // Initialize the app on load
+        window.onload = () => {
+            initFirebase();
+            lucide.createIcons();
+            navigateTo('work-view');
+        };
+    </script>
+</head>
+<body class="bg-black text-white min-h-screen">
+
+    <!-- Background Moving Shapes -->
+    <div id="bg-shapes">
+        <div class="shape shape-1" style="animation-delay: 0s;"></div>
+        <div class="shape shape-2" style="animation-delay: 5s;"></div>
+        <div class="shape shape-3" style="animation-delay: 10s;"></div>
+        <div class="shape shape-4" style="animation-delay: 15s;"></div>
+    </div>
+
+    <!-- Custom Message Box (Replaces alert/confirm) -->
+    <div id="custom-message" class="opacity-0 hidden z-[100]"></div>
+
+    <!-- Sidebar (Left Menu Bar) -->
+    <div id="sidebar" class="fixed top-0 left-0 h-full w-64 bg-gray-900 shadow-2xl p-4 pt-20 border-r border-gray-700">
+        <div class="text-xl font-bold mb-8 text-blue-400">Navigation</div>
+        <nav class="space-y-4">
+            <button onclick="navigateTo('work-view')" class="flex items-center w-full p-3 rounded-lg text-lg hover:bg-gray-800 transition duration-150">
+                <i data-lucide="briefcase" class="w-6 h-6 mr-3 text-white"></i> Work
+            </button>
+            <button onclick="navigateTo('home-view')" class="flex items-center w-full p-3 rounded-lg text-lg hover:bg-gray-800 transition duration-150">
+                <i data-lucide="home" class="w-6 h-6 mr-3 text-white"></i> Home
+            </button>
+            <button onclick="navigateTo('casual-view')" class="flex items-center w-full p-3 rounded-lg text-lg hover:bg-gray-800 transition duration-150">
+                <i data-lucide="notebook-text" class="w-6 h-6 mr-3 text-white"></i> Casual
+            </button>
+            <button onclick="navigateTo('ai-assistant-view')" class="flex items-center w-full p-3 rounded-lg text-lg hover:bg-gray-800 transition duration-150">
+                <i data-lucide="bot" class="w-6 h-6 mr-3 text-white"></i> AI Assistant
+            </button>
+        </nav>
+        <div class="absolute bottom-4 left-4 text-xs text-gray-500">
+            <span id="db-status">DB Connected</span>
+        </div>
+    </div>
+
+    <!-- Main Header -->
+    <header class="h-20 flex items-center justify-between p-4 px-6 bg-gray-900/80 backdrop-blur-sm border-b border-gray-700 sticky top-0 z-50">
+        <!-- Left: Burger Menu -->
+        <button onclick="toggleSidebar()" class="text-white hover:text-blue-400 transition mr-4">
+            <i data-lucide="menu" class="w-8 h-8"></i>
+        </button>
+
+        <!-- Center: Logo/Title -->
+        <h1 class="text-2xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-500 hidden md:block flex-grow text-center">
+            Modern LifeOS
+        </h1>
+
+        <!-- Right: User Info -->
+        <div class="flex items-center space-x-4 ml-auto">
+            <!-- Welcome Text (Hidden on small screens) -->
+            <div class="text-right hidden sm:block">
+                <p class="text-sm text-gray-400">User ID:</p>
+                <p id="user-welcome" class="text-lg font-semibold text-white truncate max-w-[150px]">User</p>
+            </div>
+            <!-- User Picture (Circle) -->
+            <div class="w-10 h-10 rounded-full bg-blue-500 flex items-center justify-center text-white text-xl font-bold shadow-lg">
+                U
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main id="main-content" class="relative p-4 md:p-8">
+
+        <!-- WORK VIEW (Default Dashboard) -->
+        <section id="work-view" class="app-view hidden">
+            <h2 class="text-3xl font-bold mb-6 text-blue-400">Work Dashboard</h2>
+
+            <!-- 4 Square Boxes Grid -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                <!-- 1. Emails -->
+                <div onclick="window.showMessage('Navigating to Emails Inbox... (Simulated)')" class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-blue-500 hover:bg-gray-700 transition duration-300 cursor-pointer">
+                    <span id="emails-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="mail" class="w-10 h-10 mb-4 text-blue-400"></i>
+                    <h3 class="text-xl font-semibold">Emails</h3>
+                    <p class="text-gray-400 text-sm mt-1">Receive & send messages.</p>
+                </div>
+
+                <!-- 2. Projects (Pill intentionally removed as requested) -->
+                <div class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-indigo-500 hover:bg-gray-700 transition duration-300">
+                    <i data-lucide="kanban" class="w-10 h-10 mb-4 text-indigo-400"></i>
+                    <h3 class="text-xl font-semibold">Projects</h3>
+                    <p class="text-gray-400 text-sm mt-1">Track progress and status.</p>
+                </div>
+
+                <!-- 3. Requests -->
+                <div class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-green-500 hover:bg-gray-700 transition duration-300">
+                    <span id="requests-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="send-to-back" class="w-10 h-10 mb-4 text-green-400"></i>
+                    <h3 class="text-xl font-semibold">Requests</h3>
+                    <p class="text-gray-400 text-sm mt-1">Transfers, issues, proposals.</p>
+                </div>
+
+                <!-- 4. Contacts -->
+                <div class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-pink-500 hover:bg-gray-700 transition duration-300">
+                    <span id="contacts-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="users" class="w-10 h-10 mb-4 text-pink-400"></i>
+                    <h3 class="text-xl font-semibold">Contacts</h3>
+                    <p class="text-gray-400 text-sm mt-1">Advisers, supervisors, managers.</p>
+                </div>
+            </div>
+
+            <!-- Detailed Workspace Functions -->
+            <div class="bg-gray-900 p-6 rounded-xl shadow-inner border border-gray-700">
+                <h3 class="text-2xl font-semibold mb-4 text-white">Quick Work Actions</h3>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <button onclick="window.handleWorkAction('Report Issue')" class="flex items-center justify-center p-4 rounded-lg bg-red-600 hover:bg-red-700 transition text-white font-medium">
+                        <i data-lucide="alert-octagon" class="w-5 h-5 mr-2"></i> Report Issue
+                    </button>
+                    <button onclick="window.handleWorkAction('Change Project Progress')" class="flex items-center justify-center p-4 rounded-lg bg-blue-600 hover:bg-blue-700 transition text-white font-medium">
+                        <i data-lucide="trending-up" class="w-5 h-5 mr-2"></i> Change Progress
+                    </button>
+                    <button onclick="window.handleWorkAction('Request Transfer')" class="flex items-center justify-center p-4 rounded-lg bg-yellow-600 hover:bg-yellow-700 transition text-white font-medium">
+                        <i data-lucide="plane-takeoff" class="w-5 h-5 mr-2"></i> Request Transfer
+                    </button>
+                    <button onclick="window.handleWorkAction('New Proposal')" class="flex items-center justify-center p-4 rounded-lg bg-green-600 hover:bg-green-700 transition text-white font-medium">
+                        <i data-lucide="file-text" class="w-5 h-5 mr-2"></i> New Proposal
+                    </button>
+                    <button onclick="window.showMessage('Opening Contact List... (Simulated)')" class="flex items-center justify-center p-4 rounded-lg bg-purple-600 hover:bg-purple-700 transition text-white font-medium md:col-span-2">
+                        <i data-lucide="phone-call" class="w-5 h-5 mr-2"></i> Contact Advisers / Managers
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- HOME VIEW (AI-Driven Life Management) -->
+        <section id="home-view" class="app-view hidden">
+            <h2 class="text-3xl font-bold mb-6 text-green-400">Home Assistant</h2>
+
+            <!-- 4 Square Boxes Grid for Home -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                <!-- 1. Recipes / Meals -->
+                <div onclick="window.showMessage('Navigating to Recipes / Meals... (Simulated)')" class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-red-500 hover:bg-gray-700 transition duration-300 cursor-pointer">
+                    <span id="recipes-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="chef-hat" class="w-10 h-10 mb-4 text-red-400"></i>
+                    <h3 class="text-xl font-semibold">Recipes</h3>
+                    <p class="text-gray-400 text-sm mt-1">Meal planning & cooking help.</p>
+                </div>
+
+                <!-- 2. Groceries / Expiration -->
+                <div onclick="window.showMessage('Navigating to Groceries / Expiration... (Simulated)')" class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-yellow-500 hover:bg-gray-700 transition duration-300 cursor-pointer">
+                    <span id="groceries-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="milk-off" class="w-10 h-10 mb-4 text-yellow-400"></i>
+                    <h3 class="text-xl font-semibold">Groceries</h3>
+                    <p class="text-gray-400 text-sm mt-1">Expiring items & shopping lists.</p>
+                </div>
+
+                <!-- 3. Cleaning / Maintenance -->
+                <div onclick="window.showMessage('Navigating to Cleaning / Maintenance... (Simulated)')" class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-teal-500 hover:bg-gray-700 transition duration-300 cursor-pointer">
+                    <span id="cleaning-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="clean-hands" class="w-10 h-10 mb-4 text-teal-400"></i>
+                    <h3 class="text-xl font-semibold">Cleaning</h3>
+                    <p class="text-gray-400 text-sm mt-1">Schedules & cleaning tips.</p>
+                </div>
+
+                <!-- 4. Finance / Bills -->
+                <div onclick="window.showMessage('Navigating to Finance / Bills... (Simulated)')" class="relative bg-gray-800 p-6 rounded-xl shadow-2xl border-l-4 border-pink-500 hover:bg-gray-700 transition duration-300 cursor-pointer">
+                    <span id="finance-pill" class="hidden absolute top-3 right-3 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full z-10">0</span>
+                    <i data-lucide="wallet" class="w-10 h-10 mb-4 text-pink-400"></i>
+                    <h3 class="text-xl font-semibold">Finance</h3>
+                    <p class="text-gray-400 text-sm mt-1">Bill reminders & budgeting.</p>
+                </div>
+            </div>
+
+
+            <!-- AI Proactive Reminder Box -->
+            <div class="bg-gray-900 p-6 rounded-xl shadow-2xl border-l-4 border-green-400 mb-8">
+                <div class="flex items-center mb-3">
+                    <i data-lucide="bot" class="w-6 h-6 mr-2 text-green-400"></i>
+                    <h3 class="text-xl font-semibold text-white">AI Proactive Tip:</h3>
+                </div>
+                <p id="home-ai-tip" class="text-gray-300 italic">Loading analysis...</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <!-- Task Input Panel -->
+                <div class="lg:col-span-1 bg-gray-900 p-6 rounded-xl shadow-lg border border-gray-700 h-fit">
+                    <h3 class="text-2xl font-semibold mb-4 text-white">Add Home Item</h3>
+                    <div class="space-y-4">
+                        <input id="task-name" type="text" placeholder="Item Name (e.g., Chicken Breast, Vacuum Living Room, Phone Bill)" class="w-full p-3 rounded-lg bg-gray-800 border border-gray-600 placeholder-gray-400 text-white focus:ring-green-500 focus:border-green-500">
+                        <input id="task-date" type="date" class="w-full p-3 rounded-lg bg-gray-800 border border-gray-600 text-white focus:ring-green-500 focus:border-green-500">
+                        <select id="task-type" class="w-full p-3 rounded-lg bg-gray-800 border border-gray-600 text-white focus:ring-green-500 focus:border-green-500">
+                            <option value="grocery">Grocery / Expiration</option>
+                            <option value="recipe">Recipe / Cooking</option>
+                            <option value="cleaning">Cleaning</option>
+                            <option value="finance">Finance / Bill</option>
+                            <option value="other">Other</option>
+                        </select>
+                        <button onclick="window.saveHomeTask()" class="w-full p-3 rounded-lg bg-green-600 hover:bg-green-700 transition text-white font-bold shadow-md">
+                            Add Task
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Task List -->
+                <div class="lg:col-span-2 bg-gray-900 p-6 rounded-xl shadow-lg border border-gray-700">
+                    <h3 class="text-2xl font-semibold mb-4 text-white">Home To-Dos (Prioritized)</h3>
+                    <ul id="home-task-list" class="space-y-2">
+                        <!-- Tasks rendered by JS/Firestore -->
+                        <li class="p-3 bg-gray-800 rounded-lg text-gray-400">Loading home tasks...</li>
+                    </ul>
+                </div>
+            </div>
+        </section>
+
+        <!-- CASUAL VIEW (Customizable Content) -->
+        <section id="casual-view" class="app-view hidden">
+            <h2 class="text-3xl font-bold mb-6 text-purple-400">Casual / Customizable Space</h2>
+            <div class="bg-gray-900 p-6 rounded-xl shadow-2xl border-l-4 border-purple-500">
+                <p class="mb-4 text-gray-300">This page is fully yours. Add, edit, or delete any content you want below. This functions like a personal, private, and persistent scratchpad.</p>
+                <textarea id="casual-textarea" oninput="window.saveCasualContent()" class="w-full h-96 p-4 rounded-lg bg-gray-800 border border-gray-600 text-white focus:ring-purple-500 focus:border-purple-500 placeholder-gray-400 resize-none" placeholder="Start typing your fully customizable content here..."></textarea>
+                <div class="mt-4 flex justify-between items-center">
+                    <button onclick="window.saveCasualContent()" class="p-3 rounded-lg bg-purple-600 hover:bg-purple-700 transition text-white font-bold shadow-md">
+                        Manual Save (Content is also auto-saved on change)
+                    </button>
+                    <span id="casual-status" class="hidden opacity-0 text-sm text-green-400 transition-opacity duration-300">Content saved!</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- AI ASSISTANT VIEW (ChatGPT-style Chat) -->
+        <section id="ai-assistant-view" class="app-view hidden flex flex-col h-[calc(100vh-140px)]">
+            <h2 class="text-3xl font-bold mb-6 text-indigo-400">AI Assistant</h2>
+
+            <div class="flex-grow bg-gray-900 rounded-xl shadow-2xl border-l-4 border-indigo-500 p-4 flex flex-col overflow-hidden">
+                <!-- Chat Log -->
+                <div id="chat-container" class="flex-grow overflow-y-auto space-y-4 p-2">
+                    <div class="flex justify-start mb-4">
+                        <div class="max-w-xs md:max-w-md lg:max-w-lg flex items-start">
+                            <div class="w-8 h-8 rounded-full bg-indigo-500 flex items-center justify-center text-xs font-bold mr-2 flex-shrink-0">AI</div>
+                            <div class="p-3 rounded-xl shadow-lg bg-gray-700 text-white">
+                                Hi there! I'm your integrated AI Assistant, ready to help with any simple questions or tasks. How can I assist you today?
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Input Field -->
+                <div class="p-4 border-t border-gray-700 mt-2">
+                    <div class="flex items-center space-x-3">
+                        <input id="chat-input" type="text" placeholder="Ask your AI assistant..." class="flex-grow p-3 rounded-full bg-gray-800 border border-gray-600 text-white focus:ring-indigo-500 focus:border-indigo-500" onkeydown="if(event.key === 'Enter') window.sendChatMessage()">
+                        <button id="ai-send-btn" onclick="window.sendChatMessage()" class="p-3 rounded-full bg-indigo-600 hover:bg-indigo-700 transition text-white">
+                            <i data-lucide="send" class="w-6 h-6"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- NEWS BOX (Bottom Right Floating Element) -->
+        <div id="news-box" onclick="toggleNewsBox(event)"
+             class="fixed bottom-4 right-4 md:bottom-8 md:right-8 w-24 h-24 bg-red-600 rounded-full shadow-2xl hover:bg-red-700 transition duration-300 p-2 border-2 border-red-400 flex items-center justify-center">
+            <span class="text-lg font-semibold text-white">NEWS</span>
+        </div>
+
+    </main>
+</body>
+</html>
